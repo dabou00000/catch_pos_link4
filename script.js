@@ -587,13 +587,15 @@ function getDateRange(preset) {
 }
 
 function renderProfitReports() {
-    console.log('🔍 بدء حساب تقرير الربح...');
+    console.log('🔍 بدء حساب تقرير الربح المحدث...');
     
     const preset = document.getElementById('profitPreset')?.value || 'today';
     const paymentFilter = document.getElementById('profitPaymentFilter')?.value || 'all';
     const pageSizeSel = document.getElementById('profitPageSize');
     const pageSize = parseInt(pageSizeSel?.value || localStorage.getItem('profit.pageSize') || '15') || 15;
     localStorage.setItem('profit.pageSize', String(pageSize));
+    
+    // احتساب نطاق التاريخ بطريقة دقيقة
     let [from, to] = getDateRange(preset);
     // إظهار حقول التاريخ فقط عند اختيار مخصص
     const fromEl = document.getElementById('profitFrom');
@@ -608,21 +610,36 @@ function renderProfitReports() {
             from = fV; to = tV;
         }
     }
-    if (!(from instanceof Date) || isNaN(from)) { from = new Date(); from.setHours(0,0,0,0); }
-    if (!(to instanceof Date) || isNaN(to)) { to = new Date(); }
+    // تأكد من صحة التواريخ
+    if (!(from instanceof Date) || isNaN(from.getTime())) { 
+        from = new Date(); 
+        from.setHours(0, 0, 0, 0); 
+    }
+    if (!(to instanceof Date) || isNaN(to.getTime())) { 
+        to = new Date(); 
+        to.setHours(23, 59, 59, 999); 
+    }
     
-    const inRange = s => {
+    // توحيد نطاق التاريخ لتجنب مشاكل التوقيت
+    const fromDate = new Date(from.getFullYear(), from.getMonth(), from.getDate(), 0, 0, 0, 0);
+    const toDate = new Date(to.getFullYear(), to.getMonth(), to.getDate(), 23, 59, 59, 999);
+    
+    console.log(`📅 نطاق التقرير: ${fromDate.toISOString()} إلى ${toDate.toISOString()}`);
+    
+    // دالة محسنة للتحقق من صحة التواريخ
+    function parseSaleDate(sale) {
+        const saleDateValue = sale.timestamp || sale.date || sale.returnDate;
+        
+        if (!saleDateValue) {
+            return null; // لا يوجد تاريخ للمبيع
+        }
+        
         try {
-            // استخدام timestamp إذا كان متوفراً، وإلا fallback إلى date
-            const saleDateValue = s.timestamp || s.date || s.returnDate || Date.now();
-            let d;
+            let parsedDate;
             
-            // تطبيق نفس منطق parsing المستخدم في formatDateTime
-            if (saleDateValue && typeof saleDateValue === 'string' && saleDateValue.includes('T')) {
-                if (saleDateValue.includes('Z') || saleDateValue.includes('+') || saleDateValue.includes('-', 10)) {
-                    d = new Date(saleDateValue);
-                } else {
-                    // timestamp محلي بدون timezone - parse يدوياً
+            if (typeof saleDateValue === 'string' && saleDateValue.includes('T')) {
+                // timestamp محلي بدون timezone
+                if (!saleDateValue.includes('Z') && !saleDateValue.includes('+') && !saleDateValue.includes('-', 10)) {
                     const parts = saleDateValue.split('T');
                     if (parts.length === 2) {
                         const [datePart, timePart] = parts;
@@ -630,183 +647,271 @@ function renderProfitReports() {
                         const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
                         const [timeOnly, ms] = timeWithMs.split('.');
                         const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
-                        d = new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
+                        parsedDate = new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
                     } else {
-                        d = new Date(saleDateValue);
+                        parsedDate = new Date(saleDateValue);
                     }
+                } else {
+                    parsedDate = new Date(saleDateValue);
                 }
             } else {
-                d = new Date(saleDateValue);
+                parsedDate = new Date(saleDateValue);
             }
             
-            // إذا كان التاريخ غير صحيح، تجاهل هذا البيع
-            if (isNaN(d.getTime())) {
-                console.warn('Invalid date found in sale:', s);
-                return false;
-            }
-            
-            // تأكد من أن from و to هما تاريخان صحيحان
-            const fromDate = new Date(from);
-            const toDate = new Date(to);
-            
-            if (isNaN(fromDate.getTime()) || isNaN(toDate.getTime())) {
-                console.warn('Invalid date range:', { from, to });
-                return false;
-            }
-            
-            return d >= fromDate && d <= toDate;
+            return isNaN(parsedDate.getTime()) ? null : parsedDate;
         } catch (error) {
-            console.warn('Error checking date range for sale:', s, error);
-            return false;
+            console.warn('خطأ في تحليل تاريخ البيع:', sale, error);
+            return null;
         }
+    }
+    
+    // دالة محسنة للتحقق من النطاق الزمني
+    const isSaleInRange = (sale) => {
+        const saleDate = parseSaleDate(sale);
+        if (!saleDate) {
+            return false; // تجاهل المبيعات بدون تاريخ صحيح
+        }
+        
+        return saleDate >= fromDate && saleDate <= toDate;
     };
     
-    // تصفية حسب الفترة وطريقة الدفع
-    let list = sales.filter(s => inRange(s));
-    if (paymentFilter !== 'all') {
-        if (paymentFilter === 'cash') list = list.filter(s => /نقدي|Cash/i.test(s.paymentMethod));
-        if (paymentFilter === 'credit') list = list.filter(s => /دين|credit/i.test(s.paymentMethod));
-        if (paymentFilter === 'partial') list = list.filter(s => s.partialDetails);
-    }
-    // احتساب المبيعات والكلفة (COGS) والمرتجعات
-    const exRate = settings.exchangeRate || 1;
-    function itemFinalUSD(it){ return (it.finalPriceUSD != null ? it.finalPriceUSD : it.priceUSD || 0); }
-    const rows = [];
-    let gross = 0, cogs = 0, invoices = 0, refundsCount = 0;
-    const byDay = {};
-    list.forEach(s => {
-        const sign = s.returned ? -1 : 1;
-        
-        // استخدام timestamp إذا كان متوفراً للحصول على التاريخ الصحيح
-        const saleDateValue = s.timestamp || s.date || s.returnDate || Date.now();
-        let saleDate;
-        
-        // تطبيق نفس منطق parsing التواريخ المستخدم في inRange
-        if (saleDateValue && typeof saleDateValue === 'string' && saleDateValue.includes('T')) {
-            if (saleDateValue.includes('Z') || saleDateValue.includes('+') || saleDateValue.includes('-', 10)) {
-                saleDate = new Date(saleDateValue);
-            } else {
-                // timestamp محلي بدون timezone - parse يدوياً
-                const parts = saleDateValue.split('T');
-                if (parts.length === 2) {
-                    const [datePart, timePart] = parts;
-                    const [year, month, day] = datePart.split('-').map(Number);
-                    const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
-                    const [timeOnly, ms] = timeWithMs.split('.');
-                    const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
-                    saleDate = new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
-                } else {
-                    saleDate = new Date(saleDateValue);
-                }
-            }
-        } else {
-            saleDate = new Date(saleDateValue);
+    // تصفية المبيعات بناءً على النطاق الزمني والفلتر المحدد
+    let filteredSales = sales.filter(sale => {
+        // التحقق من صحة البيع أولاً
+        if (!sale || !sale.items || !Array.isArray(sale.items) || sale.items.length === 0) {
+            return false; // تجاهل المبيعات غير الصالحة
         }
         
-        // التأكد من صحة التاريخ
-        if (isNaN(saleDate.getTime())) {
-            console.warn('Invalid date in profit calculation for sale:', s);
-            saleDate = new Date(); // استخدام التاريخ الحالي كبديل
+        // التحقق من النطاق الزمني
+        if (!isSaleInRange(sale)) {
+            return false; // خارج النطاق الزمني
         }
         
-        const dayKey = saleDate.toISOString().split('T')[0];
-        invoices += sign > 0 ? 1 : 0;
-        
-        // تهيئة byDay لهذا اليوم إذا لم يكن موجوداً
-        if (!byDay[dayKey]) {
-            byDay[dayKey] = { count: 0, gross: 0, cogs: 0 };
+        // التحقق من فلتر طريقة الدفع
+        if (paymentFilter !== 'all') {
+            if (paymentFilter === 'cash' && !/نقدي|Cash/i.test(sale.paymentMethod)) {
+                return false;
+            }
+            if (paymentFilter === 'credit' && !/دين|credit/i.test(sale.paymentMethod)) {
+                return false;
+            }
+            if (paymentFilter === 'partial' && !sale.partialDetails) {
+                return false;
+            }
         }
         
-        // تحديث عدد المبيعات/المراجع لهذا اليوم
-        byDay[dayKey].count += sign > 0 ? 1 : -1;
-        
-        (s.items || []).forEach(it => {
-            const qty = it.quantity || 1;
-            const sellUSD = itemFinalUSD(it) * qty;
-            
-            // حساب الكلفة بشكل أكثر دقة
-            const costUSD = (function(){
-                const p = products.find(pp => pp.id === it.id);
-                // استخدام الكلفة المحفوظة في المنتج أولاً، ثم في العنصر
-                return (p?.costUSD || it.costUSD || 0) * qty;
-            })();
-            
-            // التأكد من أن القيم صحيحة قبل الإضافة
-            if (typeof sellUSD === 'number' && !isNaN(sellUSD)) {
-                gross += sign * sellUSD;
-                byDay[dayKey].gross += sign * sellUSD;
-            }
-            
-            if (typeof costUSD === 'number' && !isNaN(costUSD)) {
-                cogs += sign * costUSD;
-                byDay[dayKey].cogs += sign * costUSD;
-            }
-        });
-        
-        if (s.returned) refundsCount++;
+        return true;
     });
     
-    // حساب صافي الربح مع تشخيص إضافي
-    const net = gross - cogs;
+    console.log(`📊 عدد المبيعات الصالحة بعد التصفية: ${filteredSales.length}`);
     
-    // تشخيص القيم السالبة - إضافة تسجيل لأغراض التصحيح
-    if (net < 0 && (gross > 0 || cogs > 0)) {
-        console.log('🔍 تشخيص تقرير الربح - قيم سالبة:', {
-            gross: gross,
-            cogs: cogs,
-            net: net,
-            invoices: invoices,
-            refundsCount: refundsCount,
-            totalSales: list.length,
-            salesWithItems: list.filter(s => s.items && s.items.length > 0).length
-        });
-        
-        // فحص المبيعات التي قد تسبب المشكلة
-        list.forEach((s, index) => {
-            if (s.items && s.items.length > 0) {
-                s.items.forEach(it => {
-                    const p = products.find(pp => pp.id === it.id);
-                    const costUSD = (p?.costUSD || it.costUSD || 0) * (it.quantity || 1);
-                    const sellUSD = itemFinalUSD(it) * (it.quantity || 1);
-                    
-                    if (costUSD > sellUSD) {
-                        console.warn(`⚠️ منتج بتكلفة أعلى من السعر:`, {
-                            saleIndex: index,
-                            itemId: it.id,
-                            itemName: it.name || 'غير محدد',
-                            costUSD: costUSD,
-                            sellUSD: sellUSD,
-                            productCostInDatabase: p?.costUSD || 'غير محدد'
-                        });
-                    }
-                });
-            }
-        });
+    // التحقق من وجود مبيعات فعلية في الفترة المحددة
+    if (filteredSales.length === 0) {
+        console.log('⚠️ لا توجد مبيعات في الفترة المحددة');
+        // عرض رسالة للمستخدم في حالة عدم وجود مبيعات
+        const tbody = document.getElementById('profitTable');
+        if (tbody) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 20px; color: #666;">لا توجد مبيعات في الفترة المحددة</td></tr>';
+        }
+        // إعادة تعيين الملخص ليعكس عدم وجود مبيعات
+        const sumEl = document.getElementById('profitSummary');
+        if (sumEl) {
+            sumEl.innerHTML = `
+                <div class="profit-summary-item">
+                    <div class="profit-summary-title" data-i18n="gross-sales">Gross Sales</div>
+                    <div class="profit-summary-value">${formatCurrency(0,'USD')}</div>
+                </div>
+                <div class="profit-summary-item">
+                    <div class="profit-summary-title" data-i18n="total-cogs">Total COGS</div>
+                    <div class="profit-summary-value">${formatCurrency(0,'USD')}</div>
+                </div>
+                <div class="profit-summary-item">
+                    <div class="profit-summary-title" data-i18n="net-profit">Net Profit</div>
+                    <div class="profit-summary-value">${formatCurrency(0,'USD')}</div>
+                </div>
+                <div class="profit-summary-item">
+                    <div class="profit-summary-title" data-i18n="invoices">Invoices</div>
+                    <div class="profit-summary-value">0</div>
+                </div>
+                <div class="profit-summary-item">
+                    <div class="profit-summary-title" data-i18n="refunds">Refunds</div>
+                    <div class="profit-summary-value">0</div>
+                </div>
+            `;
+            // تطبيق الترجمات على العناوين
+            const titles = sumEl.querySelectorAll('.profit-summary-title[data-i18n]');
+            titles.forEach(title => {
+                const key = title.getAttribute('data-i18n');
+                title.textContent = getText(key);
+            });
+        }
+        return; // إيقاف المعالجة عند عدم وجود مبيعات
     }
-    // ملخص أعلى مع التصميم الجديد
+    // === منطق الحساب الجديد المبني على البيانات الفعلية ===
+    
+    // دالة لحساب السعر النهائي للعنصر
+    function getItemFinalPrice(item) {
+        if (item.finalPriceUSD !== null && item.finalPriceUSD !== undefined) {
+            return parseFloat(item.finalPriceUSD) || 0;
+        }
+        return parseFloat(item.priceUSD) || 0;
+    }
+    
+    // دالة لحساب تكلفة العنصر
+    function getItemCost(item) {
+        const product = products.find(p => p.id === item.id);
+        const itemCost = parseFloat(item.costUSD) || 0;
+        const productCost = parseFloat(product?.costUSD) || 0;
+        
+        // استخدام تكلفة العنصر أولاً، ثم تكلفة المنتج
+        return itemCost > 0 ? itemCost : productCost;
+    }
+    
+    // متغيرات الحساب الإجمالي
+    let totalGrossSales = 0;
+    let totalCostOfGoods = 0;
+    let totalInvoices = 0;
+    let totalRefunds = 0;
+    
+    // هيكل البيانات للأيام - سيكون فارغاً حتى نحصل على بيانات فعلية
+    const dailyData = {};
+    
+    console.log(`🔄 بدء معالجة ${filteredSales.length} مبيع صالح...`);
+    
+    // معالجة كل مبيع بشكل منفصل
+    filteredSales.forEach((sale, index) => {
+        try {
+            // التحقق من صحة البيع أولاً
+            if (!sale || !sale.items || !Array.isArray(sale.items) || sale.items.length === 0) {
+                console.warn(`تجاهل مبيع ${index + 1}: بدون عناصر صالحة`, sale);
+                return;
+            }
+            
+            // تحديد ما إذا كان مرتجع
+            const isRefund = sale.returned === true;
+            const sign = isRefund ? -1 : 1;
+            
+            // الحصول على تاريخ البيع الصحيح
+            const saleDate = parseSaleDate(sale);
+            if (!saleDate) {
+                console.warn(`تجاهل مبيع ${index + 1}: تاريخ غير صحيح`, sale);
+                return;
+            }
+            
+            // تحديد مفتاح اليوم
+            const dayKey = saleDate.toISOString().split('T')[0];
+            
+            // تهيئة بيانات اليوم إذا لم تكن موجودة
+            if (!dailyData[dayKey]) {
+                dailyData[dayKey] = {
+                    date: dayKey,
+                    invoiceCount: 0,
+                    refundCount: 0,
+                    grossSales: 0,
+                    costOfGoods: 0,
+                    netProfit: 0,
+                    sales: []
+                };
+            }
+            
+            // حساب مبالغ هذا البيع
+            let saleGross = 0;
+            let saleCost = 0;
+            let hasValidItems = false;
+            
+            // معالجة كل عنصر في البيع
+            sale.items.forEach(item => {
+                const quantity = parseInt(item.quantity) || 1;
+                const itemPrice = getItemFinalPrice(item);
+                const itemCost = getItemCost(item);
+                
+                if (itemPrice > 0 || itemCost > 0) {
+                    const totalPrice = itemPrice * quantity;
+                    const totalCost = itemCost * quantity;
+                    
+                    saleGross += totalPrice;
+                    saleCost += totalCost;
+                    hasValidItems = true;
+                }
+            });
+            
+            // إذا كان هناك عناصر صالحة، أضف البيانات
+            if (hasValidItems) {
+                // تطبيق الإشارة للمرتجع
+                const finalGross = saleGross * sign;
+                const finalCost = saleCost * sign;
+                
+                // تحديث بيانات اليوم
+                dailyData[dayKey].grossSales += finalGross;
+                dailyData[dayKey].costOfGoods += finalCost;
+                dailyData[dayKey].netProfit = dailyData[dayKey].grossSales - dailyData[dayKey].costOfGoods;
+                
+                if (isRefund) {
+                    dailyData[dayKey].refundCount++;
+                    totalRefunds++;
+                } else {
+                    dailyData[dayKey].invoiceCount++;
+                    totalInvoices++;
+                }
+                
+                // إضافة البيع إلى قائمة مبيعات اليوم
+                dailyData[dayKey].sales.push({
+                    invoiceNumber: sale.invoiceNumber || `INV-${sale.id}`,
+                    timestamp: saleDate,
+                    gross: finalGross,
+                    cost: finalCost,
+                    profit: finalGross - finalCost,
+                    isRefund: isRefund
+                });
+                
+                // تحديث الإجمالي العام
+                totalGrossSales += finalGross;
+                totalCostOfGoods += finalCost;
+                
+                console.log(`✅ تم معالجة ${isRefund ? 'مرتجع' : 'بيع'} ${sale.invoiceNumber || sale.id}: إجمالي ${finalGross.toFixed(2)}$ تكلفة ${finalCost.toFixed(2)}$`);
+            }
+        } catch (error) {
+            console.error(`خطأ في معالجة المبيع ${index + 1}:`, error, sale);
+        }
+    });
+    
+    // === عرض النتائج النهائية ===
+    
+    // حساب الربح الصافي الإجمالي
+    const totalNetProfit = totalGrossSales - totalCostOfGoods;
+    
+    console.log(`📊 ملخص التقرير النهائي:`, {
+        totalGrossSales: totalGrossSales.toFixed(2),
+        totalCostOfGoods: totalCostOfGoods.toFixed(2),
+        totalNetProfit: totalNetProfit.toFixed(2),
+        totalInvoices: totalInvoices,
+        totalRefunds: totalRefunds,
+        daysWithSales: Object.keys(dailyData).length
+    });
+    // عرض الملخص باستخدام البيانات المحسوبة بدقة
     const sumEl = document.getElementById('profitSummary');
     if (sumEl) {
-        const netClass = net >= 0 ? 'positive' : 'negative';
+        const netClass = totalNetProfit >= 0 ? 'positive' : 'negative';
         sumEl.innerHTML = `
             <div class="profit-summary-item">
                 <div class="profit-summary-title" data-i18n="gross-sales">Gross Sales</div>
-                <div class="profit-summary-value">${formatCurrency(gross,'USD')}</div>
+                <div class="profit-summary-value">${formatCurrency(totalGrossSales,'USD')}</div>
             </div>
             <div class="profit-summary-item">
                 <div class="profit-summary-title" data-i18n="total-cogs">Total COGS</div>
-                <div class="profit-summary-value">${formatCurrency(cogs,'USD')}</div>
+                <div class="profit-summary-value">${formatCurrency(totalCostOfGoods,'USD')}</div>
             </div>
             <div class="profit-summary-item">
                 <div class="profit-summary-title" data-i18n="net-profit">Net Profit</div>
-                <div class="profit-summary-value ${netClass}">${formatCurrency(net,'USD')}</div>
+                <div class="profit-summary-value ${netClass}">${formatCurrency(totalNetProfit,'USD')}</div>
             </div>
             <div class="profit-summary-item">
                 <div class="profit-summary-title" data-i18n="invoices">Invoices</div>
-                <div class="profit-summary-value">${invoices}</div>
+                <div class="profit-summary-value">${totalInvoices}</div>
             </div>
             <div class="profit-summary-item">
                 <div class="profit-summary-title" data-i18n="refunds">Refunds</div>
-                <div class="profit-summary-value">${refundsCount}</div>
+                <div class="profit-summary-value">${totalRefunds}</div>
             </div>
         `;
         
@@ -817,25 +922,55 @@ function renderProfitReports() {
             title.textContent = getText(key);
         });
     }
-    // بناء صفوف الجدول من byDay
-    const dayKeys = Object.keys(byDay).sort((a,b)=> new Date(b).getTime() - new Date(a).getTime());
-    const total = dayKeys.length;
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    let currentPage = parseInt(sessionStorage.getItem('profit.currentPage')||'1')||1;
+    // === عرض الجدول بناءً على البيانات الصحيحة ===
+    
+    // الحصول على الأيام التي تحتوي على بيانات فعلية فقط
+    const validDays = Object.values(dailyData).filter(day => {
+        // اليوم صالح فقط إذا كان لديه مبيعات فعلية أو إيرادات
+        return day.invoiceCount > 0 || day.grossSales > 0 || day.refundCount > 0;
+    });
+    
+    // ترتيب الأيام من الأحدث للأقدم
+    validDays.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    
+    console.log(`📋 عرض ${validDays.length} يوم مع بيانات فعلية`);
+    
+    // تطبيق التنقل بالصفحات
+    const totalDays = validDays.length;
+    const totalPages = Math.max(1, Math.ceil(totalDays / pageSize));
+    let currentPage = parseInt(sessionStorage.getItem('profit.currentPage') || '1') || 1;
     currentPage = Math.max(1, Math.min(totalPages, currentPage));
-    const start = (currentPage-1)*pageSize;
-    const pageKeys = dayKeys.slice(start, start+pageSize);
+    const start = (currentPage - 1) * pageSize;
+    const end = start + pageSize;
+    const pageDays = validDays.slice(start, end);
+    
+    // عرض الجدول
     const tbody = document.getElementById('profitTable');
     if (tbody) {
-        tbody.innerHTML = pageKeys.map(k=>{
-            const d = byDay[k];
-            const profit = d.gross - d.cogs;
-            return `<tr><td>${k}</td><td>${d.count||'-'}</td><td>${formatCurrency(d.gross,'USD')}</td><td>${formatCurrency(d.cogs,'USD')}</td><td>${formatCurrency(profit,'USD')}</td></tr>`;
-        }).join('');
+        if (pageDays.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 20px; color: #666;">لا توجد بيانات للعرض</td></tr>';
+        } else {
+            tbody.innerHTML = pageDays.map(day => {
+                const totalInvoices = day.invoiceCount + day.refundCount;
+                return `
+                    <tr>
+                        <td>${day.date}</td>
+                        <td>${totalInvoices}</td>
+                        <td>${formatCurrency(day.grossSales, 'USD')}</td>
+                        <td>${formatCurrency(day.costOfGoods, 'USD')}</td>
+                        <td>${formatCurrency(day.netProfit, 'USD')}</td>
+                    </tr>
+                `;
+            }).join('');
+        }
     }
     // عداد وترقيم
     const info = document.getElementById('profitCountInfo');
-    if (info) info.textContent = `عرض ${start+1}–${Math.min(total, start+pageSize)} من إجمالي ${total}`;
+    if (info) {
+        const endRange = Math.min(totalDays, start + pageSize);
+        info.textContent = `عرض ${start + 1}–${endRange} من إجمالي ${totalDays}`;
+    }
+    
     const pager = document.getElementById('profitPager');
     if (pager) {
         // بناء أزرار
@@ -16812,41 +16947,6 @@ function contactSupport() {
     const whatsappUrl = `https://wa.me/${phoneNumber}?text=${encodeURIComponent(message)}`;
     window.open(whatsappUrl, '_blank');
 }
-
-// دالة لتشخيص مشاكل تقرير الربح
-window.debugProfitReport = function() {
-    console.log('🔍 تشخيص تقرير الربح...');
-    
-    const productsWithIssues = products.filter(p => {
-        if (!p.costUSD && p.costUSD !== 0) return true;
-        if (!p.priceUSD && p.priceUSD !== 0) return true;
-        if (p.costUSD > p.priceUSD) return true;
-        return false;
-    });
-    
-    if (productsWithIssues.length > 0) {
-        console.warn('⚠️ منتجات بمشاكل في التكلفة أو السعر:', productsWithIssues);
-    }
-    
-    // فحص المبيعات الأخيرة
-    const recentSales = sales.slice(-10);
-    console.log('📊 آخر 10 مبيعات:', recentSales.map(s => ({
-        id: s.id,
-        invoiceNumber: s.invoiceNumber,
-        date: s.date,
-        timestamp: s.timestamp,
-        amount: s.amount,
-        itemsCount: s.items ? s.items.length : 0,
-        returned: s.returned
-    })));
-    
-    return {
-        totalProducts: products.length,
-        productsWithIssues: productsWithIssues.length,
-        totalSales: sales.length,
-        recentSales: recentSales.length
-    };
-};
 
 // تحديث دوري للمؤشر البصري
 setInterval(updateVisualSubscriptionIndicator, 5000); // كل 5 ثوانٍ للتأكد من العمل
