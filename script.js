@@ -587,6 +587,8 @@ function getDateRange(preset) {
 }
 
 function renderProfitReports() {
+    console.log('🔍 بدء حساب تقرير الربح...');
+    
     const preset = document.getElementById('profitPreset')?.value || 'today';
     const paymentFilter = document.getElementById('profitPaymentFilter')?.value || 'all';
     const pageSizeSel = document.getElementById('profitPageSize');
@@ -674,25 +676,113 @@ function renderProfitReports() {
     const byDay = {};
     list.forEach(s => {
         const sign = s.returned ? -1 : 1;
-        const saleDate = new Date(s.date || s.returnDate || Date.now());
+        
+        // استخدام timestamp إذا كان متوفراً للحصول على التاريخ الصحيح
+        const saleDateValue = s.timestamp || s.date || s.returnDate || Date.now();
+        let saleDate;
+        
+        // تطبيق نفس منطق parsing التواريخ المستخدم في inRange
+        if (saleDateValue && typeof saleDateValue === 'string' && saleDateValue.includes('T')) {
+            if (saleDateValue.includes('Z') || saleDateValue.includes('+') || saleDateValue.includes('-', 10)) {
+                saleDate = new Date(saleDateValue);
+            } else {
+                // timestamp محلي بدون timezone - parse يدوياً
+                const parts = saleDateValue.split('T');
+                if (parts.length === 2) {
+                    const [datePart, timePart] = parts;
+                    const [year, month, day] = datePart.split('-').map(Number);
+                    const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
+                    const [timeOnly, ms] = timeWithMs.split('.');
+                    const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
+                    saleDate = new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
+                } else {
+                    saleDate = new Date(saleDateValue);
+                }
+            }
+        } else {
+            saleDate = new Date(saleDateValue);
+        }
+        
+        // التأكد من صحة التاريخ
+        if (isNaN(saleDate.getTime())) {
+            console.warn('Invalid date in profit calculation for sale:', s);
+            saleDate = new Date(); // استخدام التاريخ الحالي كبديل
+        }
+        
         const dayKey = saleDate.toISOString().split('T')[0];
         invoices += sign > 0 ? 1 : 0;
+        
+        // تهيئة byDay لهذا اليوم إذا لم يكن موجوداً
+        if (!byDay[dayKey]) {
+            byDay[dayKey] = { count: 0, gross: 0, cogs: 0 };
+        }
+        
+        // تحديث عدد المبيعات/المراجع لهذا اليوم
+        byDay[dayKey].count += sign > 0 ? 1 : -1;
+        
         (s.items || []).forEach(it => {
             const qty = it.quantity || 1;
             const sellUSD = itemFinalUSD(it) * qty;
+            
+            // حساب الكلفة بشكل أكثر دقة
             const costUSD = (function(){
                 const p = products.find(pp => pp.id === it.id);
+                // استخدام الكلفة المحفوظة في المنتج أولاً، ثم في العنصر
                 return (p?.costUSD || it.costUSD || 0) * qty;
             })();
-            gross += sign * sellUSD;
-            cogs += sign * costUSD;
-            if (!byDay[dayKey]) byDay[dayKey] = { count:0, gross:0, cogs:0 };
-            byDay[dayKey].gross += sign * sellUSD;
-            byDay[dayKey].cogs += sign * costUSD;
+            
+            // التأكد من أن القيم صحيحة قبل الإضافة
+            if (typeof sellUSD === 'number' && !isNaN(sellUSD)) {
+                gross += sign * sellUSD;
+                byDay[dayKey].gross += sign * sellUSD;
+            }
+            
+            if (typeof costUSD === 'number' && !isNaN(costUSD)) {
+                cogs += sign * costUSD;
+                byDay[dayKey].cogs += sign * costUSD;
+            }
         });
+        
         if (s.returned) refundsCount++;
     });
+    
+    // حساب صافي الربح مع تشخيص إضافي
     const net = gross - cogs;
+    
+    // تشخيص القيم السالبة - إضافة تسجيل لأغراض التصحيح
+    if (net < 0 && (gross > 0 || cogs > 0)) {
+        console.log('🔍 تشخيص تقرير الربح - قيم سالبة:', {
+            gross: gross,
+            cogs: cogs,
+            net: net,
+            invoices: invoices,
+            refundsCount: refundsCount,
+            totalSales: list.length,
+            salesWithItems: list.filter(s => s.items && s.items.length > 0).length
+        });
+        
+        // فحص المبيعات التي قد تسبب المشكلة
+        list.forEach((s, index) => {
+            if (s.items && s.items.length > 0) {
+                s.items.forEach(it => {
+                    const p = products.find(pp => pp.id === it.id);
+                    const costUSD = (p?.costUSD || it.costUSD || 0) * (it.quantity || 1);
+                    const sellUSD = itemFinalUSD(it) * (it.quantity || 1);
+                    
+                    if (costUSD > sellUSD) {
+                        console.warn(`⚠️ منتج بتكلفة أعلى من السعر:`, {
+                            saleIndex: index,
+                            itemId: it.id,
+                            itemName: it.name || 'غير محدد',
+                            costUSD: costUSD,
+                            sellUSD: sellUSD,
+                            productCostInDatabase: p?.costUSD || 'غير محدد'
+                        });
+                    }
+                });
+            }
+        });
+    }
     // ملخص أعلى مع التصميم الجديد
     const sumEl = document.getElementById('profitSummary');
     if (sumEl) {
@@ -16722,6 +16812,41 @@ function contactSupport() {
     const whatsappUrl = `https://wa.me/${phoneNumber}?text=${encodeURIComponent(message)}`;
     window.open(whatsappUrl, '_blank');
 }
+
+// دالة لتشخيص مشاكل تقرير الربح
+window.debugProfitReport = function() {
+    console.log('🔍 تشخيص تقرير الربح...');
+    
+    const productsWithIssues = products.filter(p => {
+        if (!p.costUSD && p.costUSD !== 0) return true;
+        if (!p.priceUSD && p.priceUSD !== 0) return true;
+        if (p.costUSD > p.priceUSD) return true;
+        return false;
+    });
+    
+    if (productsWithIssues.length > 0) {
+        console.warn('⚠️ منتجات بمشاكل في التكلفة أو السعر:', productsWithIssues);
+    }
+    
+    // فحص المبيعات الأخيرة
+    const recentSales = sales.slice(-10);
+    console.log('📊 آخر 10 مبيعات:', recentSales.map(s => ({
+        id: s.id,
+        invoiceNumber: s.invoiceNumber,
+        date: s.date,
+        timestamp: s.timestamp,
+        amount: s.amount,
+        itemsCount: s.items ? s.items.length : 0,
+        returned: s.returned
+    })));
+    
+    return {
+        totalProducts: products.length,
+        productsWithIssues: productsWithIssues.length,
+        totalSales: sales.length,
+        recentSales: recentSales.length
+    };
+};
 
 // تحديث دوري للمؤشر البصري
 setInterval(updateVisualSubscriptionIndicator, 5000); // كل 5 ثوانٍ للتأكد من العمل
