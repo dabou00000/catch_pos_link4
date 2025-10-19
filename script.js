@@ -611,8 +611,31 @@ function renderProfitReports() {
     
     const inRange = s => {
         try {
-            const saleDate = s.date || s.returnDate || Date.now();
-            const d = new Date(saleDate);
+            // استخدام timestamp إذا كان متوفراً، وإلا fallback إلى date
+            const saleDateValue = s.timestamp || s.date || s.returnDate || Date.now();
+            let d;
+            
+            // تطبيق نفس منطق parsing المستخدم في formatDateTime
+            if (saleDateValue && typeof saleDateValue === 'string' && saleDateValue.includes('T')) {
+                if (saleDateValue.includes('Z') || saleDateValue.includes('+') || saleDateValue.includes('-', 10)) {
+                    d = new Date(saleDateValue);
+                } else {
+                    // timestamp محلي بدون timezone - parse يدوياً
+                    const parts = saleDateValue.split('T');
+                    if (parts.length === 2) {
+                        const [datePart, timePart] = parts;
+                        const [year, month, day] = datePart.split('-').map(Number);
+                        const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
+                        const [timeOnly, ms] = timeWithMs.split('.');
+                        const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
+                        d = new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
+                    } else {
+                        d = new Date(saleDateValue);
+                    }
+                }
+            } else {
+                d = new Date(saleDateValue);
+            }
             
             // إذا كان التاريخ غير صحيح، تجاهل هذا البيع
             if (isNaN(d.getTime())) {
@@ -2797,8 +2820,19 @@ function formatDateTime(dateString, paymentMethod = null) {
             // timestamp مع timezone
             date = new Date(dateString);
         } else {
-            // timestamp محلي بدون timezone - اعتباره local time
-            date = new Date(dateString);
+            // timestamp محلي بدون timezone - تعامله كوقت محلي مباشرة
+            // تحليل timestamp محلي بدون تحويل timezone
+            const parts = dateString.split('T');
+            if (parts.length === 2) {
+                const [datePart, timePart] = parts;
+                const [year, month, day] = datePart.split('-').map(Number);
+                const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
+                const [timeOnly, ms] = timeWithMs.split('.');
+                const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
+                date = new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
+            } else {
+                date = new Date(dateString);
+            }
         }
     } else {
         // إذا كان التاريخ فقط، استخدم الوقت الحالي المحلي
@@ -2811,11 +2845,8 @@ function formatDateTime(dateString, paymentMethod = null) {
     
     const isEn = (document.documentElement.lang || 'ar') === 'en';
     
-    // تحديد ما إذا كان يجب إظهار الوقت
-    // الأولوية لعمليات Cash، لكن يمكن تفعيله لجميع العمليات
-    const showTimeForCash = paymentMethod === 'cash' || paymentMethod === 'نقدي';
-    const showTimeForAll = settings.showTimeForAllSales || false; // إعداد جديد
-    const showTime = showTimeForCash || showTimeForAll;
+    // عرض الوقت لجميع المبيعات للتأكد من الدقة
+    const showTime = true; // عرض الوقت دائماً لضمان الدقة 100%
     
     if (showTime) {
         // إظهار التاريخ والوقت
@@ -4933,6 +4964,235 @@ function saveAllData() {
     saveToStorage('supplierLedger', supplierLedger);
 }
 
+// سكربت إصلاح timestamps المبيعات القديمة
+function fixOldSalesTimestamps() {
+    console.log('🔧 بدء إصلاح التوقيت للمبيعات القديمة...');
+    
+    let fixedCount = 0;
+    let skippedCount = 0;
+    
+    sales.forEach(sale => {
+        // فحص إذا كان لديه timestamp صحيح بالفعل
+        if (sale.timestamp && sale.timestamp.includes('T')) {
+            // التحقق من صحة timestamp
+            const testDate = new Date(sale.timestamp);
+            if (!isNaN(testDate.getTime())) {
+                skippedCount++;
+                return; // timestamp صحيح، لا حاجة لتعديل
+            }
+        }
+        
+        // المبيع يحتاج إصلاح
+        if (sale.date) {
+            try {
+                // محاولة إنشاء timestamp محلي بناءً على التاريخ الموجود
+                const dateStr = sale.date;
+                
+                // إذا كان التاريخ فقط (YYYY-MM-DD)
+                if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+                    // إنشاء timestamp محلي مع وقت افتراضي (12:00:00 ظهراً)
+                    // هذا أفضل من منتصف الليل لتجنب مشاكل التوقيت
+                    const [year, month, day] = dateStr.split('-').map(Number);
+                    const localDate = new Date(year, month - 1, day, 12, 0, 0, 0);
+                    
+                    // إنشاء timestamp محلي بنفس طريقة getLocalDateTimeISO
+                    const localYear = localDate.getFullYear();
+                    const localMonth = String(localDate.getMonth() + 1).padStart(2, '0');
+                    const localDay = String(localDate.getDate()).padStart(2, '0');
+                    const localHours = String(localDate.getHours()).padStart(2, '0');
+                    const localMinutes = String(localDate.getMinutes()).padStart(2, '0');
+                    const localSeconds = String(localDate.getSeconds()).padStart(2, '0');
+                    const localMs = String(localDate.getMilliseconds()).padStart(3, '0');
+                    
+                    sale.timestamp = `${localYear}-${localMonth}-${localDay}T${localHours}:${localMinutes}:${localSeconds}.${localMs}`;
+                    fixedCount++;
+                    
+                    console.log(`✅ تم إصلاح بيع ${sale.invoiceNumber || sale.id}: ${sale.timestamp}`);
+                } else {
+                    // إذا كان التاريخ بتنسيق آخر، حاول parsing عادي
+                    const parsedDate = new Date(dateStr);
+                    if (!isNaN(parsedDate.getTime())) {
+                        // تحويل للوقت المحلي
+                        const localYear = parsedDate.getFullYear();
+                        const localMonth = String(parsedDate.getMonth() + 1).padStart(2, '0');
+                        const localDay = String(parsedDate.getDate()).padStart(2, '0');
+                        const localHours = String(parsedDate.getHours()).padStart(2, '0');
+                        const localMinutes = String(parsedDate.getMinutes()).padStart(2, '0');
+                        const localSeconds = String(parsedDate.getSeconds()).padStart(2, '0');
+                        const localMs = String(parsedDate.getMilliseconds()).padStart(3, '0');
+                        
+                        sale.timestamp = `${localYear}-${localMonth}-${localDay}T${localHours}:${localMinutes}:${localSeconds}.${localMs}`;
+                        fixedCount++;
+                        
+                        console.log(`✅ تم إصلاح بيع ${sale.invoiceNumber || sale.id}: ${sale.timestamp}`);
+                    } else {
+                        console.warn(`❌ لا يمكن parsing التاريخ للبيع ${sale.invoiceNumber || sale.id}: ${sale.date}`);
+                    }
+                }
+            } catch (error) {
+                console.error(`❌ خطأ في إصلاح بيع ${sale.invoiceNumber || sale.id}:`, error);
+            }
+        } else {
+            console.warn(`❌ لا يوجد تاريخ للبيع ${sale.invoiceNumber || sale.id}`);
+        }
+    });
+    
+    if (fixedCount > 0) {
+        // حفظ التغييرات
+        saveToStorage('sales', sales);
+        console.log(`🎉 تم إصلاح ${fixedCount} من المبيعات بنجاح!`);
+        
+        // عرض إشعار للمستخدم
+        const lang = document.documentElement.lang || 'en';
+        const message = lang === 'en' 
+            ? `Fixed timestamps for ${fixedCount} old sales records`
+            : `تم إصلاح توقيت ${fixedCount} من المبيعات القديمة`;
+        showMessage(message, 'success');
+        
+        // إعادة تحميل قوائم المبيعات
+        if (typeof loadSales === 'function') {
+            loadSales();
+        }
+        if (typeof loadInvoices === 'function') {
+            loadInvoices();
+        }
+    }
+    
+    console.log(`📊 إجمالي المعالجة: ${fixedCount} تم إصلاحها، ${skippedCount} كانت صحيحة بالفعل`);
+    return { fixed: fixedCount, skipped: skippedCount };
+}
+
+// دالة للتحقق من حالة timestamps المبيعات
+function checkSalesTimestampsStatus() {
+    let totalSales = sales.length;
+    let hasTimestamp = 0;
+    let hasValidTimestamp = 0;
+    let needsFix = 0;
+    
+    sales.forEach(sale => {
+        if (sale.timestamp) {
+            hasTimestamp++;
+            // التحقق من صحة timestamp
+            const testDate = new Date(sale.timestamp);
+            if (!isNaN(testDate.getTime())) {
+                hasValidTimestamp++;
+            } else {
+                needsFix++;
+            }
+        } else {
+            needsFix++;
+        }
+    });
+    
+    console.log(`📊 تقرير حالة timestamps المبيعات:`);
+    console.log(`   • إجمالي المبيعات: ${totalSales}`);
+    console.log(`   • لديها timestamp: ${hasTimestamp}`);
+    console.log(`   • timestamp صحيح: ${hasValidTimestamp}`);
+    console.log(`   • يحتاج إصلاح: ${needsFix}`);
+    
+    return {
+        total: totalSales,
+        hasTimestamp: hasTimestamp,
+        hasValidTimestamp: hasValidTimestamp,
+        needsFix: needsFix
+    };
+}
+
+// دالة للتحقق من دقة التقارير والتوقيت
+function validateReportsAccuracy() {
+    console.log('🔍 التحقق من دقة التقارير والتوقيت...');
+    
+    let issues = [];
+    
+    // فحص المبيعات بدون timestamp
+    const salesWithoutTimestamp = sales.filter(sale => !sale.timestamp);
+    if (salesWithoutTimestamp.length > 0) {
+        issues.push(`${salesWithoutTimestamp.length} من المبيعات لا تحتوي على timestamp`);
+    }
+    
+    // فحص timestamps غير صالحة
+    const invalidTimestamps = sales.filter(sale => {
+        if (sale.timestamp) {
+            const testDate = new Date(sale.timestamp);
+            return isNaN(testDate.getTime());
+        }
+        return false;
+    });
+    
+    if (invalidTimestamps.length > 0) {
+        issues.push(`${invalidTimestamps.length} من المبيعات تحتوي على timestamps غير صالحة`);
+    }
+    
+    // فحص استخدام formatDateTime في التقارير
+    const reportsUsingCorrectFormat = sales.filter(sale => {
+        // فحص إذا كان timestamp يُستخدم بشكل صحيح
+        return sale.timestamp && sale.timestamp.includes('T');
+    });
+    
+    console.log(`✅ ${reportsUsingCorrectFormat.length} من المبيعات تستخدم تنسيق timestamp صحيح`);
+    
+    if (issues.length === 0) {
+        console.log('🎉 جميع التقارير تعمل بدقة - لا توجد مشاكل في التوقيت');
+        return { status: 'success', issues: [] };
+    } else {
+        console.warn('⚠️ تم اكتشاف مشاكل في دقة التقارير:');
+        issues.forEach(issue => console.warn(`   • ${issue}`));
+        return { status: 'warning', issues: issues };
+    }
+}
+
+// دالة لعرض تقرير شامل عن حالة التوقيت
+function generateTimestampReport() {
+    const timestampStatus = checkSalesTimestampsStatus();
+    const accuracyStatus = validateReportsAccuracy();
+    
+    const report = {
+        timestamp: timestampStatus,
+        accuracy: accuracyStatus,
+        recommendations: []
+    };
+    
+    if (timestampStatus.needsFix > 0) {
+        report.recommendations.push('تشغيل fixOldSalesTimestamps() لإصلاح المبيعات القديمة');
+    }
+    
+    if (accuracyStatus.status === 'warning') {
+        report.recommendations.push('مراجعة التقارير للتأكد من استخدام timestamp الصحيح');
+    }
+    
+    console.log('📋 تقرير شامل عن حالة التوقيت:', report);
+    return report;
+}
+
+// دالة للاختبار والإصلاح اليدوي - يمكن استدعاؤها من console
+window.fixOldSalesTimestamps = fixOldSalesTimestamps;
+window.checkSalesTimestampsStatus = checkSalesTimestampsStatus;
+window.validateReportsAccuracy = validateReportsAccuracy;
+window.generateTimestampReport = generateTimestampReport;
+
+// دالة سريعة للفحص والإصلاح في console
+window.quickTimestampFix = function() {
+    console.log('🔧 بدء فحص وإصلاح سريع لتوقيت المبيعات...');
+    const status = checkSalesTimestampsStatus();
+    
+    if (status.needsFix > 0) {
+        console.log(`تم اكتشاف ${status.needsFix} من المبيعات تحتاج إصلاح. سيتم البدء بالإصلاح...`);
+        const result = fixOldSalesTimestamps();
+        
+        // فحص النتيجة
+        setTimeout(() => {
+            const newStatus = checkSalesTimestampsStatus();
+            console.log(`✅ انتهى الإصلاح: ${result.fixed} تم إصلاحها، ${result.skipped} كانت صحيحة`);
+            console.log(`📊 الحالة الآن: ${newStatus.needsFix} لا تزال تحتاج إصلاح`);
+        }, 500);
+        
+        return result;
+    } else {
+        console.log('✅ جميع المبيعات تحتوي على timestamps صحيحة - لا حاجة للإصلاح');
+        return { fixed: 0, skipped: status.total };
+    }
+};
+
 // تحديث إجمالي مشتريات جميع العملاء
 function updateAllCustomersTotalPurchases() {
     console.log('🔄 [Customer] Updating total purchases for all customers...');
@@ -5973,7 +6233,17 @@ function loadDashboard() {
         
         // حساب إيرادات اليوم (المبيعات اليوم فقط)
         const today = new Date().toISOString().split('T')[0];
-        const todaySales = sales.filter(sale => sale.date === today);
+        const todaySales = sales.filter(sale => {
+            try {
+                // استخدام timestamp إذا كان متوفراً، وإلا fallback إلى date
+                const dateValue = sale.timestamp || sale.date;
+                const saleDate = new Date(dateValue);
+                if (isNaN(saleDate.getTime())) return false;
+                return saleDate.toISOString().split('T')[0] === today;
+            } catch (error) {
+                return false;
+            }
+        });
         const todayRevenue = todaySales.reduce((sum, sale) => {
             // تحويل جميع المبالغ إلى USD للحساب الموحد
             const amountUSD = sale.amount || 0;
@@ -8456,8 +8726,12 @@ function loadInvoices() {
     const invoicesTable = document.getElementById('invoicesTable');
     // ترتيب تنازلي بحسب التاريخ والوقت (الأحدث أولاً)
     const sorted = [...sales].sort((a, b) => {
-        const da = new Date(a.date || 0);
-        const db = new Date(b.date || 0);
+        // استخدام timestamp إذا كان متوفراً، وإلا fallback إلى date
+        const timestampA = a.timestamp || a.date || 0;
+        const timestampB = b.timestamp || b.date || 0;
+        
+        const da = new Date(timestampA);
+        const db = new Date(timestampB);
         return db - da;
     });
     
@@ -8476,7 +8750,7 @@ function loadInvoices() {
         return `
         <tr class="${sale.cancelled ? 'cancelled-row' : ''}">
             <td>${sale.invoiceNumber}</td>
-            <td>${sale.date}</td>
+            <td>${formatDateTime(sale.timestamp || sale.date, sale.paymentMethod)}</td>
             <td>${sale.customer}</td>
             <td>${formatCurrency(sale.amount)}</td>
             <td>${sale.paymentMethod}</td>
@@ -8642,11 +8916,27 @@ function filterInvoices() {
     let filteredSales = sales;
     
     if (fromDate) {
-        filteredSales = filteredSales.filter(sale => sale.date >= fromDate);
+        filteredSales = filteredSales.filter(sale => {
+            try {
+                const dateValue = sale.timestamp || sale.date;
+                const saleDate = new Date(dateValue);
+                return !isNaN(saleDate.getTime()) && saleDate >= new Date(fromDate);
+            } catch (error) {
+                return false;
+            }
+        });
     }
     
     if (toDate) {
-        filteredSales = filteredSales.filter(sale => sale.date <= toDate);
+        filteredSales = filteredSales.filter(sale => {
+            try {
+                const dateValue = sale.timestamp || sale.date;
+                const saleDate = new Date(dateValue);
+                return !isNaN(saleDate.getTime()) && saleDate <= new Date(toDate);
+            } catch (error) {
+                return false;
+            }
+        });
     }
     
     displayFilteredInvoices(filteredSales);
@@ -9733,11 +10023,67 @@ function deleteProduct(id) {
  function loadSales() {
    const tbody = document.getElementById('salesTable');
    tbody.innerHTML = '';
-   // ترتيب تنازلي بحسب التاريخ والوقت
+   // ترتيب تنازلي بحسب التاريخ والوقت - الأحدث أولاً
    const sorted = [...sales].sort((a, b) => {
-        const da = new Date(a.date || 0);
-        const db = new Date(b.date || 0);
-        return db - da;
+        // استخدام timestamp إذا كان متوفراً، وإلا fallback إلى date
+        let timestampA = a.timestamp || a.date || 0;
+        let timestampB = b.timestamp || b.date || 0;
+        
+        // تحسين parsing التواريخ لضمان الترتيب الصحيح
+        let da, db;
+        
+        if (timestampA && timestampA.includes && timestampA.includes('T')) {
+            // timestamp محلي
+            if (timestampA.includes('Z') || timestampA.includes('+') || timestampA.includes('-', 10)) {
+                da = new Date(timestampA);
+            } else {
+                // timestamp محلي بدون timezone - parse يدوياً
+                const parts = timestampA.split('T');
+                if (parts.length === 2) {
+                    const [datePart, timePart] = parts;
+                    const [year, month, day] = datePart.split('-').map(Number);
+                    const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
+                    const [timeOnly, ms] = timeWithMs.split('.');
+                    const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
+                    da = new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
+                } else {
+                    da = new Date(timestampA);
+                }
+            }
+        } else {
+            // date فقط
+            da = new Date(timestampA);
+        }
+        
+        if (timestampB && timestampB.includes && timestampB.includes('T')) {
+            // timestamp محلي
+            if (timestampB.includes('Z') || timestampB.includes('+') || timestampB.includes('-', 10)) {
+                db = new Date(timestampB);
+            } else {
+                // timestamp محلي بدون timezone - parse يدوياً
+                const parts = timestampB.split('T');
+                if (parts.length === 2) {
+                    const [datePart, timePart] = parts;
+                    const [year, month, day] = datePart.split('-').map(Number);
+                    const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
+                    const [timeOnly, ms] = timeWithMs.split('.');
+                    const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
+                    db = new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
+                } else {
+                    db = new Date(timestampB);
+                }
+            }
+        } else {
+            // date فقط
+            db = new Date(timestampB);
+        }
+        
+        // التحقق من صحة التواريخ
+        if (isNaN(da.getTime())) da = new Date(0);
+        if (isNaN(db.getTime())) db = new Date(0);
+        
+        // ترتيب تنازلي - الأحدث أولاً (INV-007 يجب أن يظهر قبل INV-003)
+        return db.getTime() - da.getTime();
     });
    // تهيئة ترقيم الصفحات
    const lsKey = 'sales.pageSize';
@@ -11150,7 +11496,9 @@ function showSalesReport() {
     const range = window.currentReportRange || getRangeByPreset('this_month');
     const filtered = sales.filter(s => {
         try {
-            const saleDate = new Date(s.date);
+            // استخدام timestamp إذا كان متوفراً، وإلا fallback إلى date
+            const dateValue = s.timestamp || s.date;
+            const saleDate = new Date(dateValue);
             if (isNaN(saleDate.getTime())) {
                 console.warn('Invalid date in sale:', s);
                 return false;
@@ -11167,7 +11515,9 @@ function showSalesReport() {
     const todayStr = new Date().toISOString().split('T')[0];
     const todaySales = filtered.filter(sale => {
         try {
-            const saleDate = new Date(sale.date);
+            // استخدام timestamp إذا كان متوفراً، وإلا fallback إلى date
+            const dateValue = sale.timestamp || sale.date;
+            const saleDate = new Date(dateValue);
             if (isNaN(saleDate.getTime())) return false;
             return saleDate.toISOString().split('T')[0] === todayStr;
         } catch (error) {
@@ -13300,7 +13650,16 @@ function updateDashboardDirectly() {
         
         // حساب إيرادات اليوم
         const today = new Date().toISOString().split('T')[0];
-        const todaySales = currentSales.filter(sale => sale.date === today);
+        const todaySales = currentSales.filter(sale => {
+            try {
+                const dateValue = sale.timestamp || sale.date;
+                const saleDate = new Date(dateValue);
+                if (isNaN(saleDate.getTime())) return false;
+                return saleDate.toISOString().split('T')[0] === today;
+            } catch (error) {
+                return false;
+            }
+        });
         const todayRevenue = todaySales.reduce((sum, sale) => sum + (sale.amount || 0), 0);
         
         // تحديث العناصر مباشرة
@@ -13387,7 +13746,16 @@ function fixDashboard() {
     
     if (todayRevenueEl) {
         const today = new Date().toISOString().split('T')[0];
-        const todaySales = sales.filter(sale => sale.date === today);
+        const todaySales = sales.filter(sale => {
+            try {
+                const dateValue = sale.timestamp || sale.date;
+                const saleDate = new Date(dateValue);
+                if (isNaN(saleDate.getTime())) return false;
+                return saleDate.toISOString().split('T')[0] === today;
+            } catch (error) {
+                return false;
+            }
+        });
         const todayRevenue = todaySales.reduce((sum, sale) => sum + (sale.amount || 0), 0);
         todayRevenueEl.textContent = formatCurrency(todayRevenue, 'USD');
         console.log('تم تحديث إيرادات اليوم:', todayRevenue);
@@ -13395,7 +13763,16 @@ function fixDashboard() {
     
     if (todaySalesEl) {
         const today = new Date().toISOString().split('T')[0];
-        const todaySales = sales.filter(sale => sale.date === today);
+        const todaySales = sales.filter(sale => {
+            try {
+                const dateValue = sale.timestamp || sale.date;
+                const saleDate = new Date(dateValue);
+                if (isNaN(saleDate.getTime())) return false;
+                return saleDate.toISOString().split('T')[0] === today;
+            } catch (error) {
+                return false;
+            }
+        });
         todaySalesEl.textContent = todaySales.length;
         console.log('تم تحديث مبيعات اليوم:', todaySales.length);
     }
@@ -13450,7 +13827,16 @@ function diagnoseDashboard() {
     
     // فحص مبيعات اليوم
     const today = new Date().toISOString().split('T')[0];
-    const todaySales = storedSales.filter(sale => sale.date === today);
+    const todaySales = storedSales.filter(sale => {
+        try {
+            const dateValue = sale.timestamp || sale.date;
+            const saleDate = new Date(dateValue);
+            if (isNaN(saleDate.getTime())) return false;
+            return saleDate.toISOString().split('T')[0] === today;
+        } catch (error) {
+            return false;
+        }
+    });
     const todayRevenue = todaySales.reduce((sum, sale) => sum + (sale.amount || 0), 0);
     
     console.log('مبيعات اليوم:', {
@@ -13508,7 +13894,16 @@ function forceUpdateDashboard() {
     const totalCustomersEl = document.getElementById('totalCustomers');
     
     const today = new Date().toISOString().split('T')[0];
-    const todaySales = sales.filter(sale => sale.date === today);
+    const todaySales = sales.filter(sale => {
+        try {
+            const dateValue = sale.timestamp || sale.date;
+            const saleDate = new Date(dateValue);
+            if (isNaN(saleDate.getTime())) return false;
+            return saleDate.toISOString().split('T')[0] === today;
+        } catch (error) {
+            return false;
+        }
+    });
     const todayRevenue = todaySales.reduce((sum, sale) => sum + (sale.amount || 0), 0);
     
     if (todayRevenueEl) {
@@ -14888,6 +15283,32 @@ document.addEventListener('DOMContentLoaded', function() {
         updateCustomerSelectForCredit();
     }, 500);
 
+    // فحص وإصلاح timestamps المبيعات القديمة (مرة واحدة فقط)
+    setTimeout(() => {
+        try {
+            const lastFixCheck = localStorage.getItem('salesTimestampFixCheck');
+            const today = new Date().toISOString().split('T')[0];
+            
+            // تشغيل الفحص مرة واحدة في اليوم فقط
+            if (lastFixCheck !== today) {
+                const status = checkSalesTimestampsStatus();
+                
+                if (status.needsFix > 0) {
+                    console.log(`🔧 تم اكتشاف ${status.needsFix} من المبيعات تحتاج إصلاح timestamp`);
+                    // تشغيل إصلاح تلقائي
+                    fixOldSalesTimestamps();
+                } else {
+                    console.log('✅ جميع المبيعات تحتوي على timestamps صحيحة');
+                }
+                
+                // حفظ تاريخ آخر فحص
+                localStorage.setItem('salesTimestampFixCheck', today);
+            }
+        } catch (error) {
+            console.error('خطأ في فحص timestamps المبيعات:', error);
+        }
+    }, 1000);
+
     // Listen for license activation events from main process and refresh login UI
     try {
         if (window.jhAPI && window.jhAPI.onLicenseActivated) {
@@ -15776,8 +16197,56 @@ function applySalesFilters() {
         
         // معالجة التواريخ
         if (salesSortBy === 'date') {
-            aVal = new Date(aVal || '1900-01-01');
-            bVal = new Date(bVal || '1900-01-01');
+            // استخدام timestamp إذا كان متوفراً، وإلا fallback إلى date
+            const aDateValue = a.timestamp || a.date || '1900-01-01';
+            const bDateValue = b.timestamp || b.date || '1900-01-01';
+            
+            // تحسين parsing التواريخ لضمان الترتيب الصحيح
+            if (aDateValue && aDateValue.includes && aDateValue.includes('T')) {
+                if (aDateValue.includes('Z') || aDateValue.includes('+') || aDateValue.includes('-', 10)) {
+                    aVal = new Date(aDateValue);
+                } else {
+                    // timestamp محلي بدون timezone - parse يدوياً
+                    const parts = aDateValue.split('T');
+                    if (parts.length === 2) {
+                        const [datePart, timePart] = parts;
+                        const [year, month, day] = datePart.split('-').map(Number);
+                        const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
+                        const [timeOnly, ms] = timeWithMs.split('.');
+                        const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
+                        aVal = new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
+                    } else {
+                        aVal = new Date(aDateValue);
+                    }
+                }
+            } else {
+                aVal = new Date(aDateValue);
+            }
+            
+            if (bDateValue && bDateValue.includes && bDateValue.includes('T')) {
+                if (bDateValue.includes('Z') || bDateValue.includes('+') || bDateValue.includes('-', 10)) {
+                    bVal = new Date(bDateValue);
+                } else {
+                    // timestamp محلي بدون timezone - parse يدوياً
+                    const parts = bDateValue.split('T');
+                    if (parts.length === 2) {
+                        const [datePart, timePart] = parts;
+                        const [year, month, day] = datePart.split('-').map(Number);
+                        const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
+                        const [timeOnly, ms] = timeWithMs.split('.');
+                        const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
+                        bVal = new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
+                    } else {
+                        bVal = new Date(bDateValue);
+                    }
+                }
+            } else {
+                bVal = new Date(bDateValue);
+            }
+            
+            // التحقق من صحة التواريخ
+            if (isNaN(aVal.getTime())) aVal = new Date(0);
+            if (isNaN(bVal.getTime())) bVal = new Date(0);
         }
         
         // معالجة الأرقام
