@@ -556,33 +556,59 @@ function exportExpensesCsv() {
 
 // حساب فترات التاريخ
 function getDateRange(preset) {
+    console.log(`📋 طلب نطاق تاريخ للفترة: "${preset}"`);
     const today = new Date();
+    
+    // حساب بداية ونهاية الأسبوع بطريقة محسنة
     const startOfWeek = (() => {
-        const firstDay = 1; // الاثنين كبداية أسبوع (يمكن ربطها بالإعدادات لاحقاً)
         const d = new Date(today);
-        const diff = (d.getDay() + 6) % 7; // 0=الأحد إلى 6
-        d.setDate(d.getDate() - diff);
-        d.setHours(0,0,0,0);
+        // حساب أيام الأسبوع: الأحد=0, الاثنين=1, ..., السبت=6
+        const currentDay = d.getDay();
+        // حساب الأيام للرجوع إلى بداية الأسبوع (الاثنين)
+        // إذا كان الأحد (0) نرجع 6 أيام للخلف
+        // إذا كان الاثنين (1) نرجع 0 أيام
+        // إذا كان الثلاثاء (2) نرجع 1 يوم للخلف ... إلخ
+        const daysToSubtract = currentDay === 0 ? 6 : currentDay - 1;
+        
+        d.setDate(d.getDate() - daysToSubtract);
+        d.setHours(0, 0, 0, 0);
+        
+        console.log(`🗓️ حساب بداية الأسبوع: اليوم الحالي ${today.toLocaleDateString()} (${['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'][currentDay]}), بداية الأسبوع: ${d.toLocaleDateString()}`);
+        
         return d;
     })();
-    const endOfWeek = new Date(startOfWeek); endOfWeek.setDate(startOfWeek.getDate() + 6); endOfWeek.setHours(23,59,59,999);
+    
+    const endOfWeek = new Date(startOfWeek);
+    endOfWeek.setDate(startOfWeek.getDate() + 6);
+    endOfWeek.setHours(23, 59, 59, 999);
+    
+    console.log(`📅 نطاق الأسبوع الحالي: ${startOfWeek.toLocaleDateString()} إلى ${endOfWeek.toLocaleDateString()}`);
     const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
     const endOfMonth = new Date(today.getFullYear(), today.getMonth()+1, 0, 23,59,59,999);
     const lastMonthStart = new Date(today.getFullYear(), today.getMonth()-1, 1);
     const lastMonthEnd = new Date(today.getFullYear(), today.getMonth(), 0, 23,59,59,999);
     switch(preset){
         case 'today': {
-            const startToday = new Date(today);
-            startToday.setHours(0,0,0,0);
-            const endToday = new Date(today);
-            endToday.setHours(23,59,59,999);
+            // استخدام الوقت المحلي الحالي تماماً دون تحويل UTC
+            const now = new Date();
+            const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+            const endToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+            
+            console.log(`📅 حساب "اليوم": ${now.toLocaleDateString()} (${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')})`);
+            console.log(`📅 نطاق اليوم: ${startToday.toLocaleDateString()} ${startToday.getHours()}:${String(startToday.getMinutes()).padStart(2, '0')} إلى ${endToday.toLocaleDateString()} ${endToday.getHours()}:${String(endToday.getMinutes()).padStart(2, '0')}`);
+            
             return [startToday, endToday];
         }
-        case 'this_week': return [startOfWeek, endOfWeek];
+        case 'this_week': 
+        case 'this-week': return [startOfWeek, endOfWeek];
         case 'last_week': { const s = new Date(startOfWeek); s.setDate(s.getDate()-7); const e = new Date(endOfWeek); e.setDate(e.getDate()-7); return [s,e]; }
-        case 'this_month': return [startOfMonth, endOfMonth];
-        case 'last_month': return [lastMonthStart, lastMonthEnd];
-        default: return [startOfMonth, endOfMonth];
+        case 'this_month': 
+        case 'this-month': return [startOfMonth, endOfMonth];
+        case 'last_month': 
+        case 'last-month': return [lastMonthStart, lastMonthEnd];
+        default: 
+            console.log(`⚠️ فترة غير معروفة: "${preset}" - استخدام هذا الشهر كافتراضي`);
+            return [startOfMonth, endOfMonth];
     }
 }
 
@@ -590,6 +616,7 @@ function renderProfitReports() {
     console.log('🔍 بدء حساب تقرير الربح المحدث...');
     
     const preset = document.getElementById('profitPreset')?.value || 'today';
+    console.log(`🎯 القيمة المحددة للفترة: "${preset}"`);
     const paymentFilter = document.getElementById('profitPaymentFilter')?.value || 'all';
     const pageSizeSel = document.getElementById('profitPageSize');
     const pageSize = parseInt(pageSizeSel?.value || localStorage.getItem('profit.pageSize') || '15') || 15;
@@ -624,7 +651,9 @@ function renderProfitReports() {
     const fromDate = new Date(from.getFullYear(), from.getMonth(), from.getDate(), 0, 0, 0, 0);
     const toDate = new Date(to.getFullYear(), to.getMonth(), to.getDate(), 23, 59, 59, 999);
     
-    console.log(`📅 نطاق التقرير: ${fromDate.toISOString()} إلى ${toDate.toISOString()}`);
+    // استخدام التوقيت المحلي للتشخيص
+    console.log(`📅 نطاق التقرير المحلي: من ${fromDate.toLocaleDateString()} ${fromDate.getHours()}:${String(fromDate.getMinutes()).padStart(2, '0')} إلى ${toDate.toLocaleDateString()} ${toDate.getHours()}:${String(toDate.getMinutes()).padStart(2, '0')}`);
+    console.log(`📊 الفترة المحددة: ${preset} - اليوم الحالي: ${new Date().toLocaleDateString()}`);
     
     // دالة محسنة للتحقق من صحة التواريخ
     function parseSaleDate(sale) {
@@ -665,14 +694,43 @@ function renderProfitReports() {
         }
     }
     
-    // دالة محسنة للتحقق من النطاق الزمني
+    // دالة محسنة للتحقق من النطاق الزمني مع تشخيص مفصل
     const isSaleInRange = (sale) => {
         const saleDate = parseSaleDate(sale);
         if (!saleDate) {
+            console.log(`❌ بيع بدون تاريخ صحيح:`, sale);
             return false; // تجاهل المبيعات بدون تاريخ صحيح
         }
         
-        return saleDate >= fromDate && saleDate <= toDate;
+        // مقارنة دقيقة للتواريخ
+        const isInRange = saleDate >= fromDate && saleDate <= toDate;
+        
+        // تشخيص مفصل للبيع باستخدام التوقيت المحلي
+        if (sale.invoiceNumber) {
+            // استخدام التوقيت المحلي بدلاً من ISO لتجنب مشاكل UTC
+            const saleDateStr = `${saleDate.getFullYear()}-${String(saleDate.getMonth() + 1).padStart(2, '0')}-${String(saleDate.getDate()).padStart(2, '0')}`;
+            const fromDateStr = `${fromDate.getFullYear()}-${String(fromDate.getMonth() + 1).padStart(2, '0')}-${String(fromDate.getDate()).padStart(2, '0')}`;
+            const toDateStr = `${toDate.getFullYear()}-${String(toDate.getMonth() + 1).padStart(2, '0')}-${String(toDate.getDate()).padStart(2, '0')}`;
+            
+            console.log(`🔍 فحص بيع ${sale.invoiceNumber}: ${saleDateStr} (من ${fromDateStr} إلى ${toDateStr}) - ضمن النطاق: ${isInRange}`);
+            
+            if (!isInRange) {
+                console.log(`❌ بيع خارج النطاق: ${sale.invoiceNumber}`, {
+                    saleDateLocal: saleDateStr,
+                    saleTimestamp: sale.timestamp || sale.date,
+                    fromDateLocal: fromDateStr,
+                    toDateLocal: toDateStr,
+                    preset: preset,
+                    before: saleDate < fromDate,
+                    after: saleDate > toDate,
+                    saleTime: saleDate.getHours() + ':' + String(saleDate.getMinutes()).padStart(2, '0'),
+                    fromTime: fromDate.getHours() + ':' + String(fromDate.getMinutes()).padStart(2, '0'),
+                    toTime: toDate.getHours() + ':' + String(toDate.getMinutes()).padStart(2, '0')
+                });
+            }
+        }
+        
+        return isInRange;
     };
     
     // تصفية المبيعات بناءً على النطاق الزمني والفلتر المحدد
@@ -798,8 +856,10 @@ function renderProfitReports() {
                 return;
             }
             
-            // تحديد مفتاح اليوم
-            const dayKey = saleDate.toISOString().split('T')[0];
+            // تحديد مفتاح اليوم باستخدام التوقيت المحلي
+            const dayKey = `${saleDate.getFullYear()}-${String(saleDate.getMonth() + 1).padStart(2, '0')}-${String(saleDate.getDate()).padStart(2, '0')}`;
+            
+            console.log(`📅 إنشاء مفتاح اليوم: ${dayKey} من تاريخ البيع: ${saleDate.toLocaleDateString()}`);
             
             // تهيئة بيانات اليوم إذا لم تكن موجودة
             if (!dailyData[dayKey]) {
@@ -3031,6 +3091,16 @@ function getLocalDateTimeISO() {
     const milliseconds = String(now.getMilliseconds()).padStart(3, '0');
     
     return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}.${milliseconds}`;
+}
+
+// دالة للحصول على التاريخ المحلي فقط (YYYY-MM-DD)
+function getLocalDateString(date = null) {
+    const d = date || new Date();
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    
+    return `${year}-${month}-${day}`;
 }
 
 // دالة لتنسيق التاريخ والوقت
@@ -6456,15 +6526,20 @@ function loadDashboard() {
         customers = loadFromStorage('customers', []);
         sales = loadFromStorage('sales', []);
         
-        // حساب إيرادات اليوم (المبيعات اليوم فقط)
-        const today = new Date().toISOString().split('T')[0];
+        // حساب إيرادات اليوم (المبيعات اليوم فقط) - استخدام التوقيت المحلي
+        const now = new Date();
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        
         const todaySales = sales.filter(sale => {
             try {
                 // استخدام timestamp إذا كان متوفراً، وإلا fallback إلى date
                 const dateValue = sale.timestamp || sale.date;
                 const saleDate = new Date(dateValue);
                 if (isNaN(saleDate.getTime())) return false;
-                return saleDate.toISOString().split('T')[0] === today;
+                
+                // استخدام التوقيت المحلي للمقارنة
+                const saleDateStr = `${saleDate.getFullYear()}-${String(saleDate.getMonth() + 1).padStart(2, '0')}-${String(saleDate.getDate()).padStart(2, '0')}`;
+                return saleDateStr === today;
             } catch (error) {
                 return false;
             }
@@ -7973,7 +8048,7 @@ document.getElementById('processPayment').addEventListener('click', function() {
     const newSale = {
         id: sales.length + 1,
         invoiceNumber: `INV-${(sales.length + 1).toString().padStart(3, '0')}`,
-        date: now.toISOString().split('T')[0], // التاريخ فقط للتوافق مع النسخ القديمة
+        date: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`, // التاريخ المحلي
         timestamp: localDateTimeISO, // التاريخ والوقت الكامل بالوقت المحلي
         customer: customerName,
         customerId: customerId,
@@ -11737,14 +11812,20 @@ function showSalesReport() {
     const totalSales = filtered.reduce((sum, sale) => sum + sale.amount, 0);
     const totalTransactions = filtered.length;
     const averageTransaction = totalSales / (totalTransactions || 1);
-    const todayStr = new Date().toISOString().split('T')[0];
+    // استخدام التوقيت المحلي لحساب اليوم
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    
     const todaySales = filtered.filter(sale => {
         try {
             // استخدام timestamp إذا كان متوفراً، وإلا fallback إلى date
             const dateValue = sale.timestamp || sale.date;
             const saleDate = new Date(dateValue);
             if (isNaN(saleDate.getTime())) return false;
-            return saleDate.toISOString().split('T')[0] === todayStr;
+            
+            // استخدام التوقيت المحلي للمقارنة
+            const saleDateStr = `${saleDate.getFullYear()}-${String(saleDate.getMonth() + 1).padStart(2, '0')}-${String(saleDate.getDate()).padStart(2, '0')}`;
+            return saleDateStr === todayStr;
         } catch (error) {
             return false;
         }
@@ -16048,7 +16129,7 @@ function generateInvoiceId() {
         amount: amount,
         paymentMethod: 'credit',
         status: 'completed',
-        date: now.toISOString().split('T')[0], // للتطابق مع النسخ القديمة
+        date: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`, // التاريخ المحلي
         timestamp: localDateTimeISO, // الوقت الكامل بالوقت المحلي
         // حصّل العناصر بالأسعار النهائية بالدولار لضمان الحساب/العرض
         items: cart.map(item => {
