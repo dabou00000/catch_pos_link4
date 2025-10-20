@@ -591,11 +591,16 @@ function getDateRange(preset) {
         case 'today': {
             // استخدام الوقت المحلي الحالي تماماً دون تحويل UTC
             const now = new Date();
+            
+            // إنشاء بداية اليوم (00:00:00.000) باستخدام المنطقة الزمنية المحلية
             const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+            
+            // إنشاء نهاية اليوم (23:59:59.999) باستخدام المنطقة الزمنية المحلية
             const endToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
             
             console.log(`📅 حساب "اليوم": ${now.toLocaleDateString()} (${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')})`);
             console.log(`📅 نطاق اليوم: ${startToday.toLocaleDateString()} ${startToday.getHours()}:${String(startToday.getMinutes()).padStart(2, '0')} إلى ${endToday.toLocaleDateString()} ${endToday.getHours()}:${String(endToday.getMinutes()).padStart(2, '0')}`);
+            console.log(`📅 نطاق اليوم (ISO): من ${startToday.toISOString()} إلى ${endToday.toISOString()}`);
             
             return [startToday, endToday];
         }
@@ -702,8 +707,26 @@ function renderProfitReports() {
             return false; // تجاهل المبيعات بدون تاريخ صحيح
         }
         
-        // مقارنة دقيقة للتواريخ
-        const isInRange = saleDate >= fromDate && saleDate <= toDate;
+        // مقارنة دقيقة للتواريخ - استخدام window الصحيح للمنطقة الزمنية المحلية
+        // start_of_day <= sale_date < start_of_next_day للمنطقة الزمنية المحلية
+        const saleYear = saleDate.getFullYear();
+        const saleMonth = saleDate.getMonth();
+        const saleDay = saleDate.getDate();
+        
+        const fromYear = fromDate.getFullYear();
+        const fromMonth = fromDate.getMonth();
+        const fromDay = fromDate.getDate();
+        
+        const toYear = toDate.getFullYear();
+        const toMonth = toDate.getMonth();
+        const toDay = toDate.getDate();
+        
+        // إنشاء بداية ونهاية النطاق بالمنطقة الزمنية المحلية
+        const rangeStart = new Date(fromYear, fromMonth, fromDay, 0, 0, 0, 0);
+        const rangeEnd = new Date(toYear, toMonth, toDay, 23, 59, 59, 999);
+        
+        // التحقق من أن وقت البيع ضمن النطاق المحلي
+        const isInRange = saleDate >= rangeStart && saleDate <= rangeEnd;
         
         // تشخيص مفصل للبيع باستخدام التوقيت المحلي
         if (sale.invoiceNumber) {
@@ -8129,10 +8152,10 @@ document.getElementById('processPayment').addEventListener('click', function() {
     // تحديث لوحة التحكم
     updateDashboardIfActive();
     
-    // حفظ سجل المبيعات العام
+    // حفظ سجل المبيعات العام - استخدام الوقت الحقيقي للفاتورة
     const salesLogs = loadFromStorage('salesLogs', []);
     salesLogs.push({
-        timestamp: new Date().toLocaleString(),
+        timestamp: newSale.timestamp, // استخدام نفس timestamp الفاتورة المحلي الحقيقي
         invoiceNumber: newSale.invoiceNumber,
         amount: newSale.amount,
         currency,
@@ -8967,9 +8990,9 @@ document.getElementById('confirmPayDebt')?.addEventListener('click', function(){
     // تحديث عرض العملاء للتأكد من ظهور التغييرات
     try { loadCustomers(); } catch(e) {}
     
-    // سجل المبيعات (دفعة على حساب)
+    // سجل المبيعات (دفعة على حساب) - استخدام الوقت الحقيقي
     const salesLogs = loadFromStorage('salesLogs', []);
-    salesLogs.push({ timestamp: new Date().toLocaleString(), invoiceNumber: '-', amount: amountUSD, currency: 'USD', method: 'payment', customer: customer.name, user: (currentUser || 'المستخدم') });
+    salesLogs.push({ timestamp: getLocalDateTimeISO(), invoiceNumber: '-', amount: amountUSD, currency: 'USD', method: 'payment', customer: customer.name, user: (currentUser || 'المستخدم') });
     saveToStorage('salesLogs', salesLogs);
 
     showNotification(getText('pay-debt-success'), 'success', 2500);
@@ -9244,11 +9267,50 @@ function filterInvoices() {
 
 function displayFilteredInvoices(filteredSales) {
     const invoicesTable = document.getElementById('invoicesTable');
-    // ترتيب تنازلي بحسب التاريخ والوقت
+    
+    // دالة محسنة لتحليل timestamp
+    function parseSaleTimestamp(sale) {
+        const timestamp = sale.timestamp || sale.date || 0;
+        if (!timestamp) return new Date(0);
+        
+        try {
+            // إذا كان timestamp محلي بصيغة ISO
+            if (typeof timestamp === 'string' && timestamp.includes('T')) {
+                if (!timestamp.includes('Z') && !timestamp.includes('+') && !timestamp.includes('-', 10)) {
+                    // timestamp محلي بدون timezone - parse يدوياً
+                    const parts = timestamp.split('T');
+                    if (parts.length === 2) {
+                        const [datePart, timePart] = parts;
+                        const [year, month, day] = datePart.split('-').map(Number);
+                        const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
+                        const [timeOnly, ms] = timeWithMs.split('.');
+                        const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
+                        return new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
+                    }
+                }
+                return new Date(timestamp);
+            }
+            
+            return new Date(timestamp);
+        } catch (error) {
+            console.warn('خطأ في تحليل timestamp:', timestamp, error);
+            return new Date(0);
+        }
+    }
+    
+    // ترتيب تنازلي بحسب التاريخ والوقت ورقم الفاتورة
     const sorted = [...filteredSales].sort((a, b) => {
-        const da = new Date(a.date || 0);
-        const db = new Date(b.date || 0);
-        return db - da;
+        const da = parseSaleTimestamp(a);
+        const db = parseSaleTimestamp(b);
+        
+        // أولاً حسب الوقت
+        const timeDiff = db.getTime() - da.getTime();
+        if (timeDiff !== 0) return timeDiff;
+        
+        // ثم حسب رقم الفاتورة (الأحدث أولاً)
+        const invoiceA = a.invoiceNumber || '';
+        const invoiceB = b.invoiceNumber || '';
+        return invoiceB.localeCompare(invoiceA, undefined, { numeric: true });
     });
     
     invoicesTable.innerHTML = sorted.map(sale => {
@@ -10382,8 +10444,14 @@ function deleteProduct(id) {
         if (isNaN(da.getTime())) da = new Date(0);
         if (isNaN(db.getTime())) db = new Date(0);
         
-        // ترتيب تنازلي - الأحدث أولاً (INV-007 يجب أن يظهر قبل INV-003)
-        return db.getTime() - da.getTime();
+        // ترتيب تنازلي - الأحدث أولاً حسب الوقت
+        const timeDiff = db.getTime() - da.getTime();
+        if (timeDiff !== 0) return timeDiff;
+        
+        // في حالة تساوي الوقت، ترتيب حسب رقم الفاتورة (الأحدث أولاً)
+        const invoiceA = a.invoiceNumber || '';
+        const invoiceB = b.invoiceNumber || '';
+        return invoiceB.localeCompare(invoiceA, undefined, { numeric: true });
     });
    // تهيئة ترقيم الصفحات
    const lsKey = 'sales.pageSize';
@@ -11669,9 +11737,9 @@ document.getElementById('confirmCashMove')?.addEventListener('click', () => {
     saveToStorage('cashDrawer', cashDrawer);
     updateCashDrawerDisplay();
 
-    // إضافة أيضاً لسجل المبيعات العام كمرجع يومي
+    // إضافة أيضاً لسجل المبيعات العام كمرجع يومي - استخدام الوقت الحقيقي
     const salesLogs = loadFromStorage('salesLogs', []);
-    salesLogs.push({ timestamp: new Date().toLocaleString(), invoiceNumber: '-', amount: (currency==='USD'?amount:amount/(settings.exchangeRate||1)), currency: 'USD', method: `cash-${type}`, customer: '-', user: currentUser || 'المستخدم', note });
+    salesLogs.push({ timestamp: getLocalDateTimeISO(), invoiceNumber: '-', amount: (currency==='USD'?amount:amount/(settings.exchangeRate||1)), currency: 'USD', method: `cash-${type}`, customer: '-', user: currentUser || 'المستخدم', note });
     saveToStorage('salesLogs', salesLogs);
     
     showNotification('تم تسجيل حركة الصندوق', 'success', 2500);
@@ -11931,8 +11999,52 @@ function showSalesReport() {
 // عرض سجل المبيعات العام
 function openSalesHistory() {
     const logsRaw = loadFromStorage('salesLogs', []);
-    // ترتيب تنازلي بحسب التاريخ والوقت
-    const logs = [...logsRaw].sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+    
+    // دالة محسنة لتحليل timestamp
+    function parseLogTimestamp(log) {
+        const timestamp = log.timestamp;
+        if (!timestamp) return new Date(0);
+        
+        try {
+            // إذا كان timestamp محلي بصيغة ISO
+            if (typeof timestamp === 'string' && timestamp.includes('T')) {
+                if (!timestamp.includes('Z') && !timestamp.includes('+') && !timestamp.includes('-', 10)) {
+                    // timestamp محلي بدون timezone - parse يدوياً
+                    const parts = timestamp.split('T');
+                    if (parts.length === 2) {
+                        const [datePart, timePart] = parts;
+                        const [year, month, day] = datePart.split('-').map(Number);
+                        const timeWithMs = timePart.includes('.') ? timePart : timePart + '.000';
+                        const [timeOnly, ms] = timeWithMs.split('.');
+                        const [hours, minutes, seconds] = timeOnly.split(':').map(Number);
+                        return new Date(year, month - 1, day, hours, minutes, seconds, Number(ms.padEnd(3, '0')));
+                    }
+                }
+                return new Date(timestamp);
+            }
+            
+            // إذا كان timestamp بصيغة locale string أو أي صيغة أخرى
+            return new Date(timestamp);
+        } catch (error) {
+            console.warn('خطأ في تحليل timestamp:', timestamp, error);
+            return new Date(0);
+        }
+    }
+    
+    // ترتيب تنازلي بحسب التاريخ والوقت ورقم الفاتورة
+    const logs = [...logsRaw].sort((a, b) => {
+        const dateA = parseLogTimestamp(a);
+        const dateB = parseLogTimestamp(b);
+        
+        // أولاً حسب الوقت
+        const timeDiff = dateB - dateA;
+        if (timeDiff !== 0) return timeDiff;
+        
+        // ثم حسب رقم الفاتورة (الأحدث أولاً)
+        const invoiceA = a.invoiceNumber || '';
+        const invoiceB = b.invoiceNumber || '';
+        return invoiceB.localeCompare(invoiceA, undefined, { numeric: true });
+    });
     let html = `
         <div class="report-stats">
             <div class="stat-item"><h4>${getText('sales-history')}</h4><p class="stat-value">${logs.length} ${getText('operations')}</p></div>
@@ -13751,6 +13863,8 @@ function processReturn() {
             discountUSD: it.discountUSD,
             discountPct: it.discountPct
         }));
+        const now = new Date();
+        const localDateTimeISO = getLocalDateTimeISO();
         const refundInvoice = {
             id: generateInvoiceId(),
             invoiceNumber: `RF-${(sales.length + 1).toString().padStart(3, '0')}`,
@@ -13759,15 +13873,16 @@ function processReturn() {
             amount: refundAmount,
             paymentMethod: 'refund',
             status: 'completed',
-            date: new Date().toLocaleString(),
+            date: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`,
+            timestamp: localDateTimeISO, // استخدام timestamp محلي صحيح
             items: returnedItems
         };
         sales.push(refundInvoice);
         saveToStorage('sales', sales);
-        // سجل المبيعات العام
+        // سجل المبيعات العام - استخدام نفس timestamp الفاتورة
         const salesLogs = loadFromStorage('salesLogs', []);
         salesLogs.push({
-            timestamp: new Date().toLocaleString(),
+            timestamp: refundInvoice.timestamp, // استخدام نفس timestamp الفاتورة المحلي الحقيقي
             invoiceNumber: refundInvoice.invoiceNumber,
             amount: -refundAmount,
             currency: 'USD',
@@ -16159,10 +16274,10 @@ function generateInvoiceId() {
 
     sales.push(invoice);
     saveToStorage('sales', sales);
-    // سجل المبيعات: البيع بالدين
+    // سجل المبيعات: البيع بالدين - استخدام نفس timestamp الفاتورة
     const salesLogs = loadFromStorage('salesLogs', []);
     salesLogs.push({
-        timestamp: new Date().toLocaleString(),
+        timestamp: invoice.timestamp, // استخدام نفس timestamp الفاتورة المحلي الحقيقي
         invoiceNumber: invoice.invoiceNumber,
         amount: invoice.amount,
         currency: 'USD',
